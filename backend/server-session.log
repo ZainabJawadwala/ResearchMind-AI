@@ -1,0 +1,18 @@
+INFO:     127.0.0.1:55712 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55714 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55715 - "GET /api/papers/library HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60291 - "GET /api/papers/library HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60291 - "GET /api/papers/library HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61556 - "GET /api/papers/library HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61556 - "GET /api/papers/library/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64122 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64122 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64122 - "GET /api/papers/library HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64122 - "GET /api/papers/library HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53973 - "GET /api/papers/library HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53973 - "GET /api/papers/library HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50077 - "GET /api/papers/library/1/download HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:55345 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51759 - "GET /api/papers/library/1/download HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:51811 - "GET /openapi.json HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53508 - "GET /openapi.json HTTP/1.1" 200 OK
