@@ -740,3 +740,5 @@ def ask_research_assistant(request: ResearchQuestion):
         "sources": sources
 
     }
+from app.Multi_agent import router as research_lab_router
+router.include_router(research_lab_router)

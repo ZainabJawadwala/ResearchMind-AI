@@ -8,7 +8,7 @@ function PaperSearch() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
-  const [totalResults, setTotalResults] = useState(0);
+  const [totalResults, setTotalResults] = useState(0); 
 
   const handleSearch = async (event) => {
     event.preventDefault();
