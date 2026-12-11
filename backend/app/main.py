@@ -1,8 +1,8 @@
 from fastapi import FastAPI, HTTPException, Query, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
-
 from pathlib import Path
+
 import requests
 import fitz
 import sqlite3
@@ -11,8 +11,12 @@ import uuid
 import json
 
 from app.database import get_connection, initialize_database
-from app.summarizer import generate_research_summary
+from app.summarizer import (
+    generate_research_summary,
+    generate_paper_comparison
+)
 from app.research_assistant import router as research_assistant_router
+
 
 # --------------------------------------------------
 # APPLICATION CONFIGURATION
@@ -21,15 +25,29 @@ from app.research_assistant import router as research_assistant_router
 app = FastAPI(
     title="ResearchMind AI",
     description="AI-Powered Autonomous Research Platform",
-    version="2.1.0"
+    version="2.2.0"
 )
+
 app.include_router(research_assistant_router)
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 STORAGE_DIR = BASE_DIR / "storage" / "papers"
 
 MAX_FILE_SIZE = 20 * 1024 * 1024
-MAX_PAGES = 300
 TEXT_LIMIT = 100000
+
+MISSING_TEXT = "Not explicitly mentioned in the paper."
+
+SUMMARY_SECTIONS = [
+    "Research Overview",
+    "Problem Statement",
+    "Research Objectives",
+    "Methodology",
+    "Algorithms and Technologies Used",
+    "Key Findings",
+    "Limitations",
+    "Future Scope"
+]
 
 
 # --------------------------------------------------
@@ -65,34 +83,36 @@ def startup_event():
         exist_ok=True
     )
 
-    # Add file_path column if an older database lacks it.
     connection = get_connection()
 
     try:
+
         columns = connection.execute(
             "PRAGMA table_info(papers)"
         ).fetchall()
 
-        column_names = [column["name"] for column in columns]
+        column_names = [
+            column["name"] for column in columns
+        ]
 
         if "file_path" not in column_names:
+
             connection.execute(
                 "ALTER TABLE papers ADD COLUMN file_path TEXT"
             )
-            connection.commit()
 
-        connection.execute(
-            """
+        connection.execute("""
             CREATE TABLE IF NOT EXISTS paper_summaries (
                 paper_id INTEGER PRIMARY KEY,
                 summary_json TEXT NOT NULL,
                 model TEXT,
                 total_chunks_processed INTEGER DEFAULT 0,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (paper_id) REFERENCES papers(id) ON DELETE CASCADE
+                FOREIGN KEY (paper_id)
+                    REFERENCES papers(id) ON DELETE CASCADE
             )
-            """
-        )
+        """)
+
         connection.commit()
 
     finally:
@@ -111,12 +131,15 @@ def reconstruct_abstract(inverted_index):
     words = []
 
     for word, positions in inverted_index.items():
+
         for position in positions:
             words.append((position, word))
 
     words.sort(key=lambda item: item[0])
 
-    return " ".join(word for position, word in words)
+    return " ".join(
+        word for position, word in words
+    )
 
 
 # --------------------------------------------------
@@ -155,6 +178,7 @@ def dashboard():
     connection = get_connection()
 
     try:
+
         total_papers = connection.execute(
             "SELECT COUNT(*) FROM papers"
         ).fetchone()[0]
@@ -190,6 +214,7 @@ def search_papers(
     }
 
     try:
+
         response = requests.get(
             url,
             params=params,
@@ -204,22 +229,23 @@ def search_papers(
 
         for item in data.get("results", []):
 
-            authorships = item.get("authorships") or []
-
             authors = []
 
-            for authorship in authorships:
-                author = authorship.get("author") or {}
-                author_name = author.get("display_name")
+            for authorship in item.get("authorships") or []:
 
-                if author_name:
-                    authors.append(author_name)
+                author = authorship.get("author") or {}
+
+                if author.get("display_name"):
+                    authors.append(
+                        author["display_name"]
+                    )
 
             location = item.get("primary_location") or {}
             source = location.get("source") or {}
             open_access = item.get("open_access") or {}
 
-            paper = {
+            papers.append({
+
                 "id": item.get("id"),
                 "title": item.get("title"),
                 "doi": item.get("doi"),
@@ -227,13 +253,16 @@ def search_papers(
                 "authors": authors,
                 "journal": source.get("display_name"),
                 "cited_by_count": item.get("cited_by_count", 0),
-                "is_open_access": open_access.get("is_oa", False),
+
+                "is_open_access": open_access.get(
+                    "is_oa", False
+                ),
+
                 "abstract": reconstruct_abstract(
                     item.get("abstract_inverted_index")
                 )
-            }
 
-            papers.append(paper)
+            })
 
         return {
             "query": q,
@@ -243,18 +272,21 @@ def search_papers(
         }
 
     except requests.exceptions.Timeout:
+
         raise HTTPException(
             status_code=504,
             detail="OpenAlex request timed out."
         )
 
     except requests.exceptions.RequestException as error:
+
         raise HTTPException(
             status_code=502,
             detail=f"Unable to retrieve papers: {str(error)}"
         )
 
     except ValueError:
+
         raise HTTPException(
             status_code=502,
             detail="OpenAlex returned an invalid response."
@@ -269,11 +301,14 @@ def search_papers(
 async def upload_paper(file: UploadFile = File(...)):
 
     saved_file_path = None
+    pdf_document = None
 
     try:
-        # Validate file extension
+
+        # Validate PDF extension
 
         if not file.filename or not file.filename.lower().endswith(".pdf"):
+
             raise HTTPException(
                 status_code=400,
                 detail="Only PDF files are supported."
@@ -283,7 +318,17 @@ async def upload_paper(file: UploadFile = File(...)):
 
         contents = await file.read()
 
+        if not contents:
+
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded file is empty."
+            )
+
+        # File size validation
+
         if len(contents) > MAX_FILE_SIZE:
+
             raise HTTPException(
                 status_code=413,
                 detail="PDF file is too large. Maximum size is 20 MB."
@@ -292,21 +337,23 @@ async def upload_paper(file: UploadFile = File(...)):
         # Validate PDF signature
 
         if not contents.startswith(b"%PDF-"):
+
             raise HTTPException(
                 status_code=400,
                 detail="The uploaded file is not a valid PDF."
             )
 
-        # Generate SHA-256 file hash
+        # Generate SHA-256 hash
 
         file_hash = hashlib.sha256(contents).hexdigest()
 
-        # Check for duplicate PDF
+        # Check duplicate PDF
 
         connection = get_connection()
 
         try:
-            existing_paper = connection.execute(
+
+            existing = connection.execute(
                 "SELECT id FROM papers WHERE file_hash = ?",
                 (file_hash,)
             ).fetchone()
@@ -314,59 +361,93 @@ async def upload_paper(file: UploadFile = File(...)):
         finally:
             connection.close()
 
-        if existing_paper:
+        if existing:
+
             raise HTTPException(
                 status_code=409,
                 detail={
                     "message": "This PDF has already been uploaded.",
-                    "paper_id": existing_paper["id"]
+                    "paper_id": existing["id"]
                 }
             )
 
-        # Extract PDF text
-
-        pdf_document = fitz.open(
-            stream=contents,
-            filetype="pdf"
-        )
+        # Open PDF
 
         try:
-            page_count = len(pdf_document)
 
-            if page_count == 0:
-                raise HTTPException(
-                    status_code=400,
-                    detail="The uploaded PDF contains no pages."
+            pdf_document = fitz.open(
+                stream=contents,
+                filetype="pdf"
+            )
+
+        except Exception as error:
+
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unable to open this PDF. It may be damaged or password-protected: {error}"
+            )
+
+        if pdf_document.is_encrypted:
+
+            raise HTTPException(
+                status_code=400,
+                detail="This PDF is password-protected. Please upload an unlocked PDF."
+            )
+
+        # Get actual page count
+        # No 300-page restriction
+
+        page_count = len(pdf_document)
+
+        if page_count == 0:
+
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded PDF contains no pages."
+            )
+
+        # Extract text from every page
+
+        extracted_pages = []
+
+        for page_number in range(page_count):
+
+            try:
+
+                page = pdf_document.load_page(page_number)
+
+                page_text = page.get_text("text") or ""
+
+                extracted_pages.append(
+                    page_text.strip()
                 )
 
-            if page_count > MAX_PAGES:
-                raise HTTPException(
-                    status_code=413,
-                    detail="PDF contains too many pages. Maximum is 300."
-                )
+            except Exception as error:
 
-            extracted_pages = []
-
-            for page_number, page in enumerate(pdf_document):
-                page_text = page.get_text("text")
-                extracted_pages.append(page_text.strip())
-
-            full_extracted_text = "\n\n".join(extracted_pages)
-
-            if not full_extracted_text.strip():
                 raise HTTPException(
                     status_code=422,
-                    detail=(
-                        "No readable text found. "
-                        "This may be a scanned PDF. OCR support "
-                        "will be added separately."
-                    )
+                    detail=f"Could not read PDF page {page_number + 1}: {error}"
                 )
 
-        finally:
-            pdf_document.close()
+        full_extracted_text = "\n\n".join(
+            extracted_pages
+        )
 
-        # Create permanent storage directory
+        if not full_extracted_text.strip():
+
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "No readable text found. "
+                    "This may be a scanned PDF. "
+                    "OCR is required to extract text from scanned pages."
+                )
+            )
+
+        pdf_document.close()
+        pdf_document = None
+
+        # Create storage directory
 
         STORAGE_DIR.mkdir(
             parents=True,
@@ -383,11 +464,12 @@ async def upload_paper(file: UploadFile = File(...)):
 
         saved_file_path.write_bytes(contents)
 
-        # Store paper details in SQLite
+        # Store details in SQLite
 
         connection = get_connection()
 
         try:
+
             cursor = connection.execute(
                 """
                 INSERT INTO papers (
@@ -401,6 +483,7 @@ async def upload_paper(file: UploadFile = File(...)):
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
+
                 (
                     file.filename,
                     Path(file.filename).stem,
@@ -419,29 +502,41 @@ async def upload_paper(file: UploadFile = File(...)):
         finally:
             connection.close()
 
-        # Preserve the existing 100,000-character response limit
+        # Limit response text, not stored text
 
         response_text = full_extracted_text[:TEXT_LIMIT]
 
         return {
+
             "status": "success",
+
             "message": "Paper uploaded and saved successfully.",
+
             "paper_id": paper_id,
+
             "filename": file.filename,
+
             "total_pages": page_count,
+
             "character_count": len(response_text),
+
             "is_truncated": len(full_extracted_text) > TEXT_LIMIT,
+
             "saved_permanently": True,
+
             "extracted_text": response_text
+
         }
 
     except HTTPException:
+
         if saved_file_path and saved_file_path.exists():
             saved_file_path.unlink()
 
         raise
 
     except sqlite3.IntegrityError:
+
         if saved_file_path and saved_file_path.exists():
             saved_file_path.unlink()
 
@@ -451,6 +546,7 @@ async def upload_paper(file: UploadFile = File(...)):
         )
 
     except Exception as error:
+
         if saved_file_path and saved_file_path.exists():
             saved_file_path.unlink()
 
@@ -460,6 +556,10 @@ async def upload_paper(file: UploadFile = File(...)):
         )
 
     finally:
+
+        if pdf_document is not None:
+            pdf_document.close()
+
         await file.close()
 
 
@@ -473,6 +573,7 @@ def get_library():
     connection = get_connection()
 
     try:
+
         papers = connection.execute(
             """
             SELECT
@@ -489,7 +590,9 @@ def get_library():
 
         return {
             "total_papers": len(papers),
-            "papers": [dict(paper) for paper in papers]
+            "papers": [
+                dict(paper) for paper in papers
+            ]
         }
 
     finally:
@@ -506,6 +609,7 @@ def download_paper(paper_id: int):
     connection = get_connection()
 
     try:
+
         paper = connection.execute(
             """
             SELECT filename, file_path
@@ -519,32 +623,38 @@ def download_paper(paper_id: int):
         connection.close()
 
     if not paper:
+
         raise HTTPException(
             status_code=404,
             detail="Paper not found."
         )
 
     if not paper["file_path"]:
+
         raise HTTPException(
             status_code=404,
             detail="Original PDF file path is unavailable."
         )
 
     storage_root = STORAGE_DIR.resolve()
-    stored_file = Path(paper["file_path"]).resolve()
 
-    # Prevent access to files outside the paper storage folder
+    stored_file = Path(
+        paper["file_path"]
+    ).resolve()
 
     try:
+
         stored_file.relative_to(storage_root)
 
     except ValueError:
+
         raise HTTPException(
             status_code=403,
             detail="Invalid PDF storage location."
         )
 
     if not stored_file.is_file():
+
         raise HTTPException(
             status_code=404,
             detail="Original PDF file not found on the server."
@@ -567,16 +677,14 @@ def get_paper_details(paper_id: int):
     connection = get_connection()
 
     try:
+
         paper = connection.execute(
-            """
-            SELECT *
-            FROM papers
-            WHERE id = ?
-            """,
+            "SELECT * FROM papers WHERE id = ?",
             (paper_id,)
         ).fetchone()
 
         if not paper:
+
             raise HTTPException(
                 status_code=404,
                 detail="Paper not found."
@@ -584,11 +692,13 @@ def get_paper_details(paper_id: int):
 
         paper_data = dict(paper)
 
-        extracted_text = paper_data["extracted_text"]
+        extracted_text = paper_data["extracted_text"] or ""
 
         paper_data["extracted_text"] = extracted_text[:TEXT_LIMIT]
 
-        paper_data["is_truncated"] = len(extracted_text) > TEXT_LIMIT
+        paper_data["is_truncated"] = (
+            len(extracted_text) > TEXT_LIMIT
+        )
 
         return paper_data
 
@@ -606,16 +716,14 @@ def delete_paper(paper_id: int):
     connection = get_connection()
 
     try:
+
         paper = connection.execute(
-            """
-            SELECT file_path
-            FROM papers
-            WHERE id = ?
-            """,
+            "SELECT file_path FROM papers WHERE id = ?",
             (paper_id,)
         ).fetchone()
 
         if not paper:
+
             raise HTTPException(
                 status_code=404,
                 detail="Paper not found."
@@ -635,17 +743,13 @@ def delete_paper(paper_id: int):
 
         connection.commit()
 
-        # Delete the original PDF from storage
+        if file_path and Path(file_path).exists():
 
-        if file_path:
-            stored_file = Path(file_path)
+            try:
+                Path(file_path).unlink()
 
-            if stored_file.exists():
-                try:
-                    stored_file.unlink()
-
-                except OSError:
-                    pass
+            except OSError:
+                pass
 
         return {
             "status": "success",
@@ -661,22 +765,15 @@ def delete_paper(paper_id: int):
 # AI RESEARCH PAPER SUMMARIZATION
 # --------------------------------------------------
 
-SUMMARY_SECTIONS = [
-    "Research Overview",
-    "Problem Statement",
-    "Research Objectives",
-    "Methodology",
-    "Algorithms and Technologies Used",
-    "Key Findings",
-    "Limitations",
-    "Future Scope"
-]
-
-
 def get_saved_summary(connection, paper_id):
+
     row = connection.execute(
         """
-        SELECT summary_json, model, total_chunks_processed, created_at
+        SELECT
+            summary_json,
+            model,
+            total_chunks_processed,
+            created_at
         FROM paper_summaries
         WHERE paper_id = ?
         """,
@@ -694,22 +791,36 @@ def get_saved_summary(connection, paper_id):
     }
 
 
+# --------------------------------------------------
+# GET EXISTING SUMMARY
+# --------------------------------------------------
+
 @app.get("/api/papers/library/{paper_id}/summary")
 def get_paper_summary(paper_id: int):
+
     connection = get_connection()
 
     try:
+
         paper = connection.execute(
             "SELECT id, title FROM papers WHERE id = ?",
             (paper_id,)
         ).fetchone()
 
         if not paper:
-            raise HTTPException(status_code=404, detail="Paper not found.")
 
-        saved = get_saved_summary(connection, paper_id)
+            raise HTTPException(
+                status_code=404,
+                detail="Paper not found."
+            )
+
+        saved = get_saved_summary(
+            connection,
+            paper_id
+        )
 
         if not saved:
+
             return {
                 "paper_id": paper_id,
                 "paper_title": paper["title"],
@@ -728,28 +839,42 @@ def get_paper_summary(paper_id: int):
         connection.close()
 
 
+# --------------------------------------------------
+# GENERATE AI SUMMARY
+# --------------------------------------------------
+
 @app.post("/api/papers/library/{paper_id}/summarize")
 def summarize_saved_paper(paper_id: int):
-    """Generate a summary once and reuse the saved result afterwards."""
 
     connection = get_connection()
 
     try:
+
         paper = connection.execute(
-            "SELECT id, title, extracted_text FROM papers WHERE id = ?",
+            """
+            SELECT id, title, extracted_text
+            FROM papers
+            WHERE id = ?
+            """,
             (paper_id,)
         ).fetchone()
 
         if not paper:
+
             raise HTTPException(
                 status_code=404,
                 detail="Paper not found in My Library."
             )
 
-        # Return the existing summary instead of calling Ollama again.
-        saved = get_saved_summary(connection, paper_id)
+        # Reuse existing summary
+
+        saved = get_saved_summary(
+            connection,
+            paper_id
+        )
 
         if saved:
+
             return {
                 "paper_id": paper_id,
                 "paper_title": paper["title"],
@@ -761,29 +886,45 @@ def summarize_saved_paper(paper_id: int):
         paper_text = paper["extracted_text"] or ""
 
         if not paper_text.strip():
+
             raise HTTPException(
                 status_code=422,
                 detail="This paper does not contain readable extracted text."
             )
 
         try:
-            result = generate_research_summary(paper_text)
 
-            generated_summary = result.get("summary", {})
+            result = generate_research_summary(
+                paper_text
+            )
 
-            # Keep the eight required sections in a consistent structure.
+            generated_summary = result.get(
+                "summary",
+                {}
+            )
+
             structured_summary = {
+
                 section: str(
                     generated_summary.get(
                         section,
-                        "Not explicitly mentioned in the paper."
+                        MISSING_TEXT
                     )
                 )
+
                 for section in SUMMARY_SECTIONS
+
             }
 
-            model = result.get("model", "llama3.2:3b")
-            chunks = result.get("total_chunks_processed", 0)
+            model = result.get(
+                "model",
+                "llama3.2:3b"
+            )
+
+            chunks = result.get(
+                "total_chunks_processed",
+                0
+            )
 
             connection.execute(
                 """
@@ -796,16 +937,24 @@ def summarize_saved_paper(paper_id: int):
                 )
                 VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
+
                 (
                     paper_id,
-                    json.dumps(structured_summary, ensure_ascii=False),
+                    json.dumps(
+                        structured_summary,
+                        ensure_ascii=False
+                    ),
                     model,
                     chunks
                 )
             )
+
             connection.commit()
 
-            saved = get_saved_summary(connection, paper_id)
+            saved = get_saved_summary(
+                connection,
+                paper_id
+            )
 
             return {
                 "paper_id": paper_id,
@@ -816,12 +965,17 @@ def summarize_saved_paper(paper_id: int):
             }
 
         except RuntimeError as error:
-            raise HTTPException(status_code=503, detail=str(error))
+
+            raise HTTPException(
+                status_code=503,
+                detail=str(error)
+            )
 
         except HTTPException:
             raise
 
         except Exception as error:
+
             raise HTTPException(
                 status_code=500,
                 detail=f"Paper summarization failed: {str(error)}"
@@ -831,29 +985,46 @@ def summarize_saved_paper(paper_id: int):
         connection.close()
 
 
+# --------------------------------------------------
+# DOWNLOAD AI SUMMARY
+# --------------------------------------------------
+
 @app.get("/api/papers/library/{paper_id}/summary/download")
 def download_paper_summary(paper_id: int):
+
     connection = get_connection()
 
     try:
+
         paper = connection.execute(
             "SELECT title FROM papers WHERE id = ?",
             (paper_id,)
         ).fetchone()
 
         if not paper:
-            raise HTTPException(status_code=404, detail="Paper not found.")
 
-        saved = get_saved_summary(connection, paper_id)
+            raise HTTPException(
+                status_code=404,
+                detail="Paper not found."
+            )
+
+        saved = get_saved_summary(
+            connection,
+            paper_id
+        )
 
         if not saved:
+
             raise HTTPException(
                 status_code=404,
                 detail="No saved AI summary exists for this paper."
             )
 
+        title = paper["title"] or "research_summary"
+
         lines = [
-            f"# {paper['title']}",
+
+            f"# {title}",
             "",
             "## AI Research Summary",
             "",
@@ -861,9 +1032,11 @@ def download_paper_summary(paper_id: int):
             f"Chunks processed: {saved['total_chunks_processed']}",
             f"Generated: {saved['created_at']}",
             ""
+
         ]
 
         for section in SUMMARY_SECTIONS:
+
             lines.extend([
                 f"## {section}",
                 "",
@@ -871,15 +1044,13 @@ def download_paper_summary(paper_id: int):
                 ""
             ])
 
-        markdown = "\n".join(lines)
-
         safe_name = "".join(
-            character if character.isalnum() or character in "-_ " else "_"
-            for character in paper["title"]
+            ch if ch.isalnum() or ch in "-_ " else "_"
+            for ch in title
         ).strip()
 
         return PlainTextResponse(
-            content=markdown,
+            content="\n".join(lines),
             media_type="text/markdown",
             headers={
                 "Content-Disposition":
@@ -889,3 +1060,158 @@ def download_paper_summary(paper_id: int):
 
     finally:
         connection.close()
+
+
+# --------------------------------------------------
+# PAPER COMPARISON
+# --------------------------------------------------
+
+@app.post("/api/papers/compare")
+def compare_saved_papers(payload: dict):
+
+    paper_ids = payload.get("paper_ids", [])
+
+    if not isinstance(paper_ids, list) or not 2 <= len(paper_ids) <= 4:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Select between 2 and 4 papers to compare."
+        )
+
+    try:
+
+        ids = [
+            int(value) for value in paper_ids
+        ]
+
+    except (TypeError, ValueError):
+
+        raise HTTPException(
+            status_code=400,
+            detail="Every paper ID must be a valid number."
+        )
+
+    if len(set(ids)) != len(ids):
+
+        raise HTTPException(
+            status_code=400,
+            detail="Duplicate paper IDs are not allowed."
+        )
+
+    placeholders = ",".join(
+        "?" for _ in ids
+    )
+
+    connection = get_connection()
+
+    try:
+
+        rows = connection.execute(
+            f"""
+            SELECT
+                id,
+                title,
+                filename,
+                total_pages,
+                extracted_text
+            FROM papers
+            WHERE id IN ({placeholders})
+            """,
+            ids
+        ).fetchall()
+
+    finally:
+        connection.close()
+
+    by_id = {
+        row["id"]: dict(row)
+        for row in rows
+    }
+
+    missing = [
+        paper_id
+        for paper_id in ids
+        if paper_id not in by_id
+    ]
+
+    if missing:
+
+        raise HTTPException(
+            status_code=404,
+            detail=f"Saved paper IDs not found: {missing}"
+        )
+
+    selected = []
+
+    for paper_id in ids:
+
+        paper = by_id[paper_id]
+
+        text = paper.get("extracted_text") or ""
+
+        if not text.strip():
+
+            raise HTTPException(
+                status_code=422,
+                detail=f"No readable text for {paper.get('title') or paper.get('filename')}."
+            )
+
+        selected.append({
+
+            "id": paper["id"],
+            "title": paper["title"] or paper["filename"],
+            "filename": paper["filename"],
+            "total_pages": paper["total_pages"],
+            "extracted_text": text
+
+        })
+
+    try:
+
+        result = generate_paper_comparison(
+            selected
+        )
+
+        return {
+
+            "status": "success",
+
+            "model": (
+                result.get("model", "llama3.2:3b")
+                if isinstance(result, dict)
+                else "llama3.2:3b"
+            ),
+
+            "papers": [
+
+                {
+                    "id": paper["id"],
+                    "title": paper["title"],
+                    "filename": paper["filename"],
+                    "total_pages": paper["total_pages"]
+                }
+
+                for paper in selected
+
+            ],
+
+            "comparison": result.get("comparison", {})
+
+        }
+
+    except RuntimeError as error:
+
+        raise HTTPException(
+            status_code=503,
+            detail=str(error)
+        )
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Paper comparison failed: {str(error)}"
+        )

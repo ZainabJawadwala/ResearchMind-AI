@@ -1,15 +1,26 @@
-﻿import requests
+﻿
 import json
-import time
+import re
+import requests
 
-# ==========================================
-# RESEARCHMIND AI CONFIGURATION
-# ==========================================
+# ==========================================================
+# RESEARCHMIND AI - CONFIGURATION
+# ==========================================================
 
 OLLAMA_URL = "http://localhost:11434/api/generate"
+
 MODEL_NAME = "llama3.2:3b"
 
-MISSING = "Not explicitly mentioned in the paper."
+REQUEST_TIMEOUT = 300
+
+MISSING = (
+    "The document does not provide enough information "
+    "to establish this."
+)
+
+# ==========================================================
+# SUMMARY FIELDS
+# ==========================================================
 
 SUMMARY_FIELDS = [
     "Research Overview",
@@ -22,49 +33,81 @@ SUMMARY_FIELDS = [
     "Future Scope"
 ]
 
+# ==========================================================
+# COMPARISON FIELDS
+# ==========================================================
 
-# ==========================================
-# DOCUMENT TEXT OPTIMIZATION
-# ==========================================
+COMPARISON_FIELDS = [
+    "Research Objectives",
+    "Problem Statements",
+    "Methodologies",
+    "Algorithms and Technologies",
+    "Datasets",
+    "Key Findings",
+    "Limitations",
+    "Future Scope",
+    "Similarities",
+    "Differences",
+    "Strengths and Weaknesses",
+    "Overall Conclusion"
+]
 
-def prepare_document_text(text):
+# ==========================================================
+# JSON RESPONSE HANDLER
+# ==========================================================
 
-    text = text.strip()
+def parse_json_response(raw_response):
 
-    if len(text) <= 6000:
-        return text
+    if not isinstance(raw_response, str):
+        raise ValueError("AI returned an invalid response.")
 
-    beginning = text[:3000]
+    raw_response = raw_response.strip()
 
-    middle_position = len(text) // 2
+    if not raw_response:
+        raise ValueError("AI returned an empty response.")
 
-    middle = text[
-        middle_position - 600:
-        middle_position + 600
-    ]
+    # Remove Markdown code fences if present.
+    raw_response = re.sub(
+        r"^```(?:json)?\s*",
+        "",
+        raw_response,
+        flags=re.IGNORECASE
+    )
 
-    ending = text[-1800:]
+    raw_response = re.sub(
+        r"\s*```$",
+        "",
+        raw_response
+    )
 
-    selected_text = f"""
-DOCUMENT BEGINNING:
+    try:
+        data = json.loads(raw_response)
 
-{beginning}
+    except json.JSONDecodeError:
 
-DOCUMENT MIDDLE:
+        # Try extracting the JSON object.
+        start = raw_response.find("{")
+        end = raw_response.rfind("}")
 
-{middle}
+        if start == -1 or end <= start:
+            raise ValueError(
+                "AI did not return valid JSON."
+            )
 
-DOCUMENT END:
+        data = json.loads(
+            raw_response[start:end + 1]
+        )
 
-{ending}
-"""
+    if not isinstance(data, dict):
+        raise ValueError(
+            "AI response must be a JSON object."
+        )
 
-    return selected_text
+    return data
 
-
-# ==========================================
-# OLLAMA AI REQUEST
-# ==========================================
+# ==========================================================
+# OLLAMA AI CONNECTION
+# ==========================================================
 
 def call_ollama(prompt, max_tokens=1200):
 
@@ -75,74 +118,147 @@ def call_ollama(prompt, max_tokens=1200):
         "format": "json",
         "keep_alive": "10m",
         "options": {
-            "temperature": 0,
+            "temperature": 0.1,
             "num_ctx": 4096,
             "num_predict": max_tokens
         }
     }
 
-    last_error = "Unknown AI error"
-
-    for attempt in range(1, 3):
-
-        try:
-
-            print(
-                f"[ResearchMind] AI request {attempt}/2",
-                flush=True
-            )
-
-            response = requests.post(
-                OLLAMA_URL,
-                json=payload,
-                timeout=600
-            )
-
-            response.raise_for_status()
-
-            result = response.json()
-
-            generated_text = result.get("response", "")
-
-            if not generated_text.strip():
-                raise ValueError("AI returned an empty response.")
-
-            return json.loads(generated_text)
-
-        except (
-            requests.exceptions.RequestException,
-            ValueError,
-            json.JSONDecodeError
-        ) as error:
-
-            last_error = str(error)
-
-            print(
-                f"[ResearchMind] AI attempt failed: {last_error}",
-                flush=True
-            )
-
-            if attempt < 2:
-                time.sleep(3)
-
-    raise RuntimeError(
-        f"AI summarization failed: {last_error}"
+    print(
+        "[ResearchMind] Sending request to Ollama...",
+        flush=True
     )
 
+    try:
 
-# ==========================================
-# GENERATE FINAL RESEARCH SUMMARY
-# ==========================================
+        response = requests.post(
+            OLLAMA_URL,
+            json=payload,
+            timeout=REQUEST_TIMEOUT
+        )
 
-def create_final_summary(document_text):
+        response.raise_for_status()
+
+        result = response.json()
+
+        generated_text = result.get("response", "")
+
+        return parse_json_response(generated_text)
+
+    except requests.exceptions.Timeout as error:
+
+        raise RuntimeError(
+            "Ollama request timed out. "
+            "Try using a shorter document."
+        ) from error
+
+    except requests.exceptions.ConnectionError as error:
+
+        raise RuntimeError(
+            "Unable to connect to Ollama. "
+            "Make sure Ollama is running."
+        ) from error
+
+    except requests.exceptions.RequestException as error:
+
+        raise RuntimeError(
+            f"Ollama request failed: {error}"
+        ) from error
+
+    except (ValueError, json.JSONDecodeError) as error:
+
+        raise RuntimeError(
+            f"Unable to process AI response: {error}"
+        ) from error
+
+# ==========================================================
+# TEXT CONVERSION HELPER
+# ==========================================================
+
+def convert_to_text(value):
+
+    if value is None:
+        return ""
+
+    if isinstance(value, list):
+
+        return "\n".join(
+            f"- {item}" for item in value
+        )
+
+    if isinstance(value, dict):
+
+        return json.dumps(
+            value,
+            ensure_ascii=False
+        )
+
+    return str(value).strip()
+
+# ==========================================================
+# DOCUMENT TEXT PREPARATION
+# ==========================================================
+
+def prepare_document_text(text, max_chars=6000):
+
+    if not isinstance(text, str):
+        return ""
+
+    text = text.strip()
+
+    if len(text) <= max_chars:
+        return text
+
+    # Preserve beginning, middle and ending sections.
+    first_part = text[:3000]
+
+    middle = len(text) // 2
+
+    middle_part = text[
+        middle - 600:middle + 600
+    ]
+
+    last_part = text[-1800:]
+
+    return (
+        first_part
+        + "\n\n[Middle section]\n\n"
+        + middle_part
+        + "\n\n[Final section]\n\n"
+        + last_part
+    )
+
+# ==========================================================
+# RESEARCH PAPER SUMMARY
+# ==========================================================
+
+def generate_research_summary(paper_text):
+
+    if not isinstance(paper_text, str):
+        raise ValueError(
+            "Document text must be a string."
+        )
+
+    if not paper_text.strip():
+        raise ValueError(
+            "Document text cannot be empty."
+        )
+
+    print(
+        "[ResearchMind] Starting research summary...",
+        flush=True
+    )
+
+    document_text = prepare_document_text(
+        paper_text
+    )
 
     prompt = f"""
-You are ResearchMind AI, an academic research assistant.
+You are ResearchMind AI, an academic research
+analysis assistant.
 
-Analyze the supplied document and create a detailed,
-accurate and structured research summary.
-
-Return exactly these eight JSON fields:
+Analyse the supplied document and return valid JSON
+containing exactly these eight fields:
 
 {{
     "Research Overview": "string",
@@ -155,84 +271,44 @@ Return exactly these eight JSON fields:
     "Future Scope": "string"
 }}
 
-RULES:
+IMPORTANT INSTRUCTIONS:
 
-1. Use only information supported by the document.
-2. Never invent facts or results.
-3. Preserve important technical terminology.
-4. Explain the methodology clearly.
-5. Mention algorithms and technologies actually used.
-6. Include important research findings.
-7. Do not repeat the same information.
-8. Keep each section informative but concise.
-9. If information is unavailable, write:
-   "{MISSING}"
-10. Return valid JSON only.
-11. Fill all eight fields.
+1. Explain the actual purpose of the document.
+2. Identify the main problem being addressed.
+3. Explain the research objectives.
+4. Describe the methodology actually discussed.
+5. Identify algorithms, technologies and tools.
+6. Explain the important findings.
+7. Mention only supported limitations.
+8. Explain future scope when supported.
+9. Do not invent experiments, datasets or results.
+10. If the document is a textbook, explain its
+    educational purpose and topics.
+11. Use simple but professional academic language.
+12. Return valid JSON only.
 
 DOCUMENT:
 
 {document_text}
 """
 
-    result = call_ollama(prompt)
+    result = call_ollama(
+        prompt,
+        max_tokens=1200
+    )
 
     summary = {}
 
     for field in SUMMARY_FIELDS:
 
-        value = result.get(field, MISSING)
-
-        if not isinstance(value, str) or not value.strip():
-            value = MISSING
-
-        summary[field] = value.strip()
-
-    return summary
-
-
-# ==========================================
-# MAIN SUMMARY GENERATION FUNCTION
-# ==========================================
-
-def generate_research_summary(paper_text):
-
-    if not paper_text or not paper_text.strip():
-
-        raise ValueError(
-            "Document text cannot be empty."
+        value = convert_to_text(
+            result.get(field)
         )
 
-    print(
-        "[ResearchMind] Starting fast summarization...",
-        flush=True
-    )
+        summary[field] = value or MISSING
 
     print(
-        f"[ResearchMind] Original document: {len(paper_text)} characters",
-        flush=True
-    )
-
-    # Prepare a smaller document input
-
-    selected_text = prepare_document_text(paper_text)
-
-    print(
-        f"[ResearchMind] Selected text: {len(selected_text)} characters",
-        flush=True
-    )
-
-    # Generate all eight sections in one AI request
-
-    print(
-        "[ResearchMind] Generating eight summary sections...",
-        flush=True
-    )
-
-    final_summary = create_final_summary(selected_text)
-
-    print(
-        "[ResearchMind] Summary completed successfully.",
+        "[ResearchMind] Summary completed.",
         flush=True
     )
 
@@ -240,5 +316,198 @@ def generate_research_summary(paper_text):
         "status": "success",
         "model": MODEL_NAME,
         "total_chunks_processed": 1,
-        "summary": final_summary
+        "summary": summary
     }
+
+# ==========================================================
+# PAPER COMPARISON TEXT PREPARATION
+# ==========================================================
+
+def prepare_comparison_text(paper, index):
+
+    if not isinstance(paper, dict):
+
+        raise ValueError(
+            f"Invalid document at position {index}."
+        )
+
+    title = (
+        paper.get("title")
+        or paper.get("filename")
+        or f"Document {index}"
+    )
+
+    text = paper.get("extracted_text") or ""
+
+    if not isinstance(text, str) or not text.strip():
+
+        raise ValueError(
+            f"No readable text found in {title}."
+        )
+
+    selected_text = prepare_document_text(
+        text,
+        max_chars=3000
+    )
+
+    return {
+        "title": str(title),
+        "text": selected_text
+    }
+
+# ==========================================================
+# AI PAPER COMPARISON
+# ==========================================================
+
+def generate_paper_comparison(papers):
+
+    if not isinstance(papers, list):
+
+        raise ValueError(
+            "Documents must be provided as a list."
+        )
+
+    if len(papers) < 2 or len(papers) > 4:
+
+        raise ValueError(
+            "Select between 2 and 4 documents."
+        )
+
+    print(
+        "[ResearchMind] Preparing document comparison...",
+        flush=True
+    )
+
+    documents = []
+
+    for index, paper in enumerate(papers, 1):
+
+        documents.append(
+            prepare_comparison_text(
+                paper,
+                index
+            )
+        )
+
+    documents_text = json.dumps(
+        documents,
+        ensure_ascii=False,
+        indent=2
+    )
+
+    prompt = f"""
+You are ResearchMind AI, an academic document
+comparison assistant.
+
+Compare all the supplied documents carefully.
+
+Return valid JSON containing exactly these
+12 fields:
+
+{{
+    "Research Objectives": "string",
+    "Problem Statements": "string",
+    "Methodologies": "string",
+    "Algorithms and Technologies": "string",
+    "Datasets": "string",
+    "Key Findings": "string",
+    "Limitations": "string",
+    "Future Scope": "string",
+    "Similarities": "string",
+    "Differences": "string",
+    "Strengths and Weaknesses": "string",
+    "Overall Conclusion": "string"
+}}
+
+COMPARISON REQUIREMENTS:
+
+1. Research Objectives:
+Explain the objectives of each document.
+
+2. Problem Statements:
+Identify the problems addressed by each document.
+
+3. Methodologies:
+Compare their methods and approaches.
+
+4. Algorithms and Technologies:
+Compare algorithms, programming languages,
+frameworks and technologies.
+
+5. Datasets:
+Identify datasets only when actually provided.
+
+6. Key Findings:
+Explain the important findings of each document.
+
+7. Limitations:
+Mention supported limitations only.
+
+8. Future Scope:
+Explain future research directions where supported.
+
+9. Similarities:
+Identify common topics, concepts and approaches.
+
+10. Differences:
+Explain differences in coverage, depth and purpose.
+
+11. Strengths and Weaknesses:
+Discuss supported strengths and weaknesses.
+
+12. Overall Conclusion:
+Give a balanced comparison of all documents.
+
+IMPORTANT RULES:
+
+- Read and compare every supplied document.
+- Mention document titles.
+- Do not invent experiments or results.
+- Do not assume discussed algorithms were implemented.
+- Do not treat textbooks as research papers.
+- Do not treat missing information as a weakness.
+- Use meaningful and specific comparisons.
+- Use clear academic language.
+- Return valid JSON only.
+- Fill all twelve fields.
+
+DOCUMENTS:
+
+{documents_text}
+"""
+
+    print(
+        "[ResearchMind] Starting AI comparison...",
+        flush=True
+    )
+
+    result = call_ollama(
+        prompt,
+        max_tokens=1500
+    )
+
+    comparison = {}
+
+    for field in COMPARISON_FIELDS:
+
+        value = convert_to_text(
+            result.get(field)
+        )
+
+        comparison[field] = value or MISSING
+
+    print(
+        "[ResearchMind] Document comparison completed.",
+        flush=True
+    )
+
+    return {
+        "status": "success",
+        "model": MODEL_NAME,
+        "total_documents": len(papers),
+        "comparison": comparison
+    }
+
+# ==========================================================
+# END OF RESEARCHMIND AI SUMMARIZER
+# ==========================================================

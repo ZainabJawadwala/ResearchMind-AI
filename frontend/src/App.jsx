@@ -6,17 +6,16 @@ import {
   Library,
   BrainCircuit,
   GitCompareArrows,
-  Lightbulb,
-  Network,
-  FileText,
   Settings,
   FlaskConical
 } from 'lucide-react';
 
 import api from './api';
+
 import PaperSearch from './PaperSearch';
 import PaperUpload from './PaperUpload';
 import PaperLibrary from './PaperLibrary';
+import PaperComparison from './PaperComparison';
 import ResearchAssistant from './ResearchAssistant';
 
 import './App.css';
@@ -24,11 +23,11 @@ import './App.css';
 const sectionTitles = {
   dashboard: 'Research Dashboard',
   library: 'My Research Library',
-  assistant: 'AI Research Assistant'
+  assistant: 'AI Research Assistant',
+  comparison: 'Paper Comparison'
 };
 
 function App() {
-  const [dashboardData, setDashboardData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [backendError, setBackendError] = useState(false);
   const [activeSection, setActiveSection] = useState('dashboard');
@@ -36,15 +35,11 @@ function App() {
   useEffect(() => {
     const fetchDashboard = async () => {
       try {
-        const response = await api.get('/api/dashboard');
-
-        setDashboardData(response.data);
+        await api.get('/api/dashboard');
         setBackendError(false);
-
       } catch (error) {
         console.error(error);
         setBackendError(true);
-
       } finally {
         setLoading(false);
       }
@@ -129,24 +124,16 @@ function App() {
             AI Research Assistant
           </a>
 
-          <a href="#">
+          <a
+            href="#"
+            className={activeSection === 'comparison' ? 'active' : ''}
+            onClick={event => {
+              event.preventDefault();
+              setActiveSection('comparison');
+            }}
+          >
             <GitCompareArrows size={18} />
             Paper Comparison
-          </a>
-
-          <a href="#">
-            <Lightbulb size={18} />
-            Research Gaps
-          </a>
-
-          <a href="#">
-            <Network size={18} />
-            Knowledge Graph
-          </a>
-
-          <a href="#">
-            <FileText size={18} />
-            Reports
           </a>
 
         </nav>
@@ -186,7 +173,6 @@ function App() {
           </div>
 
           <div className={`status ${backendError ? 'offline' : ''}`}>
-
             <span className="green-dot"></span>
 
             {loading
@@ -194,7 +180,6 @@ function App() {
               : backendError
                 ? 'Backend Offline'
                 : 'Backend Connected'}
-
           </div>
 
         </header>
@@ -206,7 +191,6 @@ function App() {
             <section className="welcome">
 
               <div>
-
                 <p className="eyebrow">
                   YOUR INTELLIGENT RESEARCH WORKSPACE
                 </p>
@@ -219,9 +203,8 @@ function App() {
 
                 <p className="welcome-text">
                   Explore academic literature, analyse research papers,
-                  compare findings and uncover potential research opportunities.
+                  compare findings and manage your research in one place.
                 </p>
-
               </div>
 
               <div className="welcome-symbol">✧</div>
@@ -233,76 +216,6 @@ function App() {
             </div>
 
             <PaperUpload />
-
-            <section className="stats">
-
-              <div className="stat-card">
-                <span>◤</span>
-                <p>Papers Analysed</p>
-                <h2>{dashboardData?.total_papers ?? 0}</h2>
-                <small>Your research collection</small>
-              </div>
-
-              <div className="stat-card">
-                <span>◇</span>
-                <p>Research Topics</p>
-                <h2>{dashboardData?.total_topics ?? 0}</h2>
-                <small>Topics explored</small>
-              </div>
-
-              <div className="stat-card">
-                <span>◎</span>
-                <p>Research Gaps</p>
-                <h2>{dashboardData?.research_gaps ?? 0}</h2>
-                <small>Potential opportunities</small>
-              </div>
-
-              <div className="stat-card">
-                <span>▧</span>
-                <p>Reports Generated</p>
-                <h2>{dashboardData?.reports_generated ?? 0}</h2>
-                <small>Research reports</small>
-              </div>
-
-            </section>
-
-            <section className="tools-section">
-
-              <h3>Research Intelligence Tools</h3>
-
-              <p className="tools-description">
-                Everything you need to conduct intelligent research.
-              </p>
-
-              <div className="tools-grid">
-
-                <div className="tool-card">
-                  <span>⌕</span>
-                  <h4>Paper Discovery</h4>
-                  <p>Find academic papers from research databases.</p>
-                </div>
-
-                <div className="tool-card">
-                  <span>◇</span>
-                  <h4>AI Paper Analysis</h4>
-                  <p>Extract important findings, methods and conclusions.</p>
-                </div>
-
-                <div className="tool-card">
-                  <span>⇄</span>
-                  <h4>Paper Comparison</h4>
-                  <p>Compare research methodologies and results.</p>
-                </div>
-
-                <div className="tool-card">
-                  <span>◎</span>
-                  <h4>Research Gap Discovery</h4>
-                  <p>Identify potential unexplored research directions.</p>
-                </div>
-
-              </div>
-
-            </section>
 
           </>
 
@@ -316,6 +229,10 @@ function App() {
           <ResearchAssistant
             onOpenLibrary={() => setActiveSection('library')}
           />
+        )}
+
+        {activeSection === 'comparison' && (
+          <PaperComparison />
         )}
 
         <footer>

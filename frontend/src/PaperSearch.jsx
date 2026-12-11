@@ -9,6 +9,7 @@ function PaperSearch() {
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
   const [totalResults, setTotalResults] = useState(0); 
+  const [expandedAbstracts, setExpandedAbstracts] = useState({});
 
   const handleSearch = async (event) => {
     event.preventDefault();
@@ -22,6 +23,7 @@ function PaperSearch() {
     setError('');
     setPapers([]);
     setSearched(false);
+    setExpandedAbstracts({});
 
     try {
       const response = await api.get('/api/papers/search', {
@@ -59,9 +61,7 @@ function PaperSearch() {
 
         <div>
           <h3>Discover Academic Research</h3>
-          <p>
-            Explore millions of scholarly publications using OpenAlex.
-          </p>
+          <p>Search scholarly publications with OpenAlex.</p>
         </div>
       </div>
 
@@ -71,7 +71,7 @@ function PaperSearch() {
 
         <input
           type="text"
-          placeholder="Search Machine Learning, AI in Healthcare..."
+          placeholder="Enter a research topic or keywords"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
@@ -80,11 +80,11 @@ function PaperSearch() {
           {loading ? (
             <>
               <Loader2 size={17} className="loading-icon" />
-              Searching...
+              Searching
             </>
           ) : (
             <>
-              Search Papers
+              Search
               <Search size={17} />
             </>
           )}
@@ -99,10 +99,9 @@ function PaperSearch() {
       )}
 
       {loading && (
-        <div className="search-loading">
+        <div className="search-loading" role="status" aria-live="polite">
           <Loader2 size={25} className="loading-icon" />
-          <p>Searching academic research databases...</p>
-          <small>This may take a few seconds.</small>
+          <p>Searching OpenAlex…</p>
         </div>
       )}
 
@@ -113,13 +112,9 @@ function PaperSearch() {
             <div>
               <h3>Research Results</h3>
               <p>
-                Showing {papers.length} papers from {totalResults.toLocaleString()} matching records.
+                {papers.length} shown · {totalResults.toLocaleString()} matching records
               </p>
             </div>
-
-            <span className="result-badge">
-              {papers.length} Results
-            </span>
           </div>
 
           {papers.length === 0 ? (
@@ -128,9 +123,13 @@ function PaperSearch() {
             </div>
           ) : (
 
-            papers.map((paper) => (
+            papers.map(paper => {
+              const abstract = paper.abstract?.trim() || '';
+              const expanded = Boolean(expandedAbstracts[paper.id]);
+              const truncated = abstract.length > 700 && !expanded;
 
-              <article className="paper-card" key={paper.id}>
+              return (
+                <article className="paper-card" key={paper.id}>
 
                 <div className="paper-card-top">
                   <span className="paper-label">
@@ -168,15 +167,35 @@ function PaperSearch() {
                   Publication: {paper.journal || 'Not available'}
                 </p>
 
+                {paper.doi && (
+                  <p className="paper-doi">
+                    DOI: <a href={paper.doi} target="_blank" rel="noopener noreferrer">
+                      {paper.doi.replace(/^https?:\/\/doi\.org\//i, '')}
+                    </a>
+                  </p>
+                )}
+
                 <div className="paper-abstract">
                   <strong>Abstract</strong>
-
-                  <p>
-                    {paper.abstract
-                      ? paper.abstract.slice(0, 700) +
-                        (paper.abstract.length > 700 ? '...' : '')
-                      : 'Abstract is not available for this publication.'}
+                  <p>{abstract
+                    ? truncated
+                      ? `${abstract.slice(0, 700).trimEnd()}…`
+                      : abstract
+                    : 'Abstract is not available for this publication.'}
                   </p>
+                  {abstract.length > 700 && (
+                    <button
+                      type="button"
+                      className="abstract-toggle"
+                      aria-expanded={expanded}
+                      onClick={() => setExpandedAbstracts(previous => ({
+                        ...previous,
+                        [paper.id]: !previous[paper.id]
+                      }))}
+                    >
+                      {expanded ? 'Show less' : 'Read full abstract'}
+                    </button>
+                  )}
                 </div>
 
                 <div className="paper-links">
@@ -203,9 +222,9 @@ function PaperSearch() {
 
                 </div>
 
-              </article>
-
-            ))
+                </article>
+              );
+            })
 
           )}
 
